@@ -5,7 +5,8 @@ A GitLab CI port of [tarmojussila/zai-code-review](https://github.com/tarmojussi
 (GitHub Action).
 
 On every MR pipeline it fetches the MR diff, sends it to Z.ai, and posts the review as a
-single MR note — updated in place on each push.
+single MR note. On each push the previous note is replaced by a fresh one at the bottom of
+the discussion (see `COMMENT_MODE`), stamped with the reviewed commit SHA.
 
 - **Zero runtime dependencies** (node built-ins only).
 - Works on **gitlab.com and self-hosted** (reads the API base from `CI_API_V4_URL`).
@@ -75,6 +76,7 @@ Set as CI/CD variables. Defaults match the original action.
 | `INCLUDE_FILE_CONTENT` | no | `true` |
 | `MAX_FILE_CONTENT_CHARS` | no | `30000` (per file; `0` = unlimited) |
 | `MAX_CONTEXT_CHARS` | no | `200000` (total full-file content; `0` = unlimited) |
+| `COMMENT_MODE` | no | `recreate` (delete old note + post new so it appears at the bottom of the feed; `update` edits in place silently) |
 
 ### Context
 

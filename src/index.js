@@ -267,6 +267,7 @@ const DEFAULTS = {
   INCLUDE_FILE_CONTENT: 'true',
   MAX_FILE_CONTENT_CHARS: '30000',
   MAX_CONTEXT_CHARS: '200000',
+  COMMENT_MODE: 'recreate',
 };
 
 // ---------------------------------------------------------------------------
@@ -286,6 +287,7 @@ async function run() {
   const includeContent = getInput('INCLUDE_FILE_CONTENT', { fallback: DEFAULTS.INCLUDE_FILE_CONTENT }) !== 'false';
   const maxFileContentChars = parseInt(getInput('MAX_FILE_CONTENT_CHARS', { fallback: DEFAULTS.MAX_FILE_CONTENT_CHARS }), 10) || 0;
   const maxContextChars = parseInt(getInput('MAX_CONTEXT_CHARS', { fallback: DEFAULTS.MAX_CONTEXT_CHARS }), 10) || 0;
+  const commentMode = getInput('COMMENT_MODE', { fallback: DEFAULTS.COMMENT_MODE }) === 'update' ? 'update' : 'recreate';
   const token = getInput('GITLAB_TOKEN', { required: true });
 
   const apiBase = getInput('CI_API_V4_URL', { required: true });
@@ -336,17 +338,27 @@ async function run() {
 
   console.log(`Sending ${filteredFiles.length} file(s) to Z.ai for review...`);
   const review = await callZaiApi(apiKey, model, systemPrompt, prompt);
-  const body = `## ${reviewerName}\n\n${review}\n\n${COMMENT_MARKER}`;
+  const sha = (process.env.CI_COMMIT_SHA || '').slice(0, 8);
+  const stamp = sha ? `\n\n---\n_Reviewed commit \`${sha}\` · ${filteredFiles.length} file(s)_` : '';
+  const body = `## ${reviewerName}\n\n${review}${stamp}\n\n${COMMENT_MARKER}`;
 
   const notes = await gitlabPaginate(apiBase, token, `${mrBase}/notes`);
-  const existing = notes.find(n => typeof n.body === 'string' && n.body.includes(COMMENT_MARKER));
+  const existing = notes.filter(n => typeof n.body === 'string' && n.body.includes(COMMENT_MARKER));
 
-  if (existing) {
-    await gitlabRequest(apiBase, token, 'PUT', `${mrBase}/notes/${existing.id}`, { body });
-    console.log('Review comment updated.');
-  } else {
+  if (existing.length === 0) {
     await gitlabRequest(apiBase, token, 'POST', `${mrBase}/notes`, { body });
     console.log('Review comment posted.');
+  } else if (commentMode === 'update') {
+    await gitlabRequest(apiBase, token, 'PUT', `${mrBase}/notes/${existing[0].id}`, { body });
+    console.log('Review comment updated in place.');
+  } else {
+    // recreate: delete stale note(s), post fresh one so it lands at the bottom
+    // of the MR activity feed and reads as a new comment.
+    for (const n of existing) {
+      await gitlabRequest(apiBase, token, 'DELETE', `${mrBase}/notes/${n.id}`);
+    }
+    await gitlabRequest(apiBase, token, 'POST', `${mrBase}/notes`, { body });
+    console.log(`Review comment recreated (${existing.length} old note(s) removed).`);
   }
 }
 
