@@ -5,6 +5,8 @@ WORKDIR /app
 COPY src ./src
 COPY package.json ./
 
-# Default entrypoint; GitLab CI overrides via `script:` but this lets you run
-# the image directly: `docker run --rm -e ZAI_API_KEY=... -e ... image`
-ENTRYPOINT ["node", "/app/src/index.js"]
+# CMD, not ENTRYPOINT: GitLab's docker executor prepends an image ENTRYPOINT to
+# its own shell command, which would run the tool as PID 1 from WORKDIR /app and
+# skip the job's `script:` entirely (breaking repo-relative file reads).
+# `docker run --rm -e ZAI_API_KEY=... image` still works via CMD.
+CMD ["node", "/app/src/index.js"]

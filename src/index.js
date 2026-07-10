@@ -34,7 +34,9 @@ function filterFiles(files, excludePatterns) {
 // Returns {text} on success, or {note} describing why content was omitted.
 function readFileContent(filename, maxChars) {
   try {
-    const root = process.cwd();
+    // CI_PROJECT_DIR is where the runner checked out the repo; the process cwd
+    // can differ (e.g. the image's WORKDIR when run via a container entrypoint).
+    const root = path.resolve(process.env.CI_PROJECT_DIR || process.cwd());
     const full = path.resolve(root, filename);
     // Guard against path traversal outside the repo root.
     if (full !== root && !full.startsWith(root + path.sep)) return { note: 'outside repo' };
