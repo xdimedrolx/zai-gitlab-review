@@ -1,6 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { matchesPattern, filterFiles, buildPrompt, mapGitlabDiff, readFileContent } = require('../src/index.js');
+const {
+  matchesPattern, filterFiles, buildPrompt, mapGitlabDiff, readFileContent,
+  normalizeDiscussions,
+} = require('../src/index.js');
 
 test('matchesPattern: exact and basename', () => {
   assert.equal(matchesPattern('yarn.lock', 'yarn.lock'), true);
@@ -126,4 +129,85 @@ test('readFileContent: too-large file returns a note, not text', () => {
   const r = readFileContent('package.json', 5);
   assert.equal(r.text, undefined);
   assert.match(r.note, /too large/);
+});
+
+const MARKER = '<!-- zai-code-review -->';
+
+test('normalizeDiscussions: classifies inline vs general threads', () => {
+  const { threads } = normalizeDiscussions([
+    {
+      notes: [{
+        id: 1, body: 'looks wrong', created_at: '2026-01-01T00:00:00Z',
+        author: { username: 'alice' },
+        position: { new_path: 'src/index.js', new_line: 42 },
+      }],
+    },
+    {
+      notes: [{
+        id: 2, body: 'general note', created_at: '2026-01-02T00:00:00Z',
+        author: { username: 'bob' },
+      }],
+    },
+  ], MARKER);
+
+  assert.equal(threads.length, 2);
+  assert.deepEqual(
+    { inline: threads[0].inline, file: threads[0].file, line: threads[0].line },
+    { inline: true, file: 'src/index.js', line: 42 },
+  );
+  assert.equal(threads[1].inline, false);
+  assert.equal(threads[1].file, null);
+  assert.deepEqual(threads[0].notes, [{ author: 'alice', body: 'looks wrong' }]);
+});
+
+test('normalizeDiscussions: inline position falls back to old_path/old_line', () => {
+  const { threads } = normalizeDiscussions([
+    { notes: [{ id: 1, body: 'x', author: { username: 'a' }, position: { old_path: 'gone.js', old_line: 7 } }] },
+  ], MARKER);
+  assert.equal(threads[0].file, 'gone.js');
+  assert.equal(threads[0].line, 7);
+});
+
+test('normalizeDiscussions: drops system notes', () => {
+  const { threads } = normalizeDiscussions([
+    { notes: [{ id: 1, body: 'added 1 commit', system: true, author: { username: 'alice' } }] },
+    { notes: [{ id: 2, body: 'real', system: false, author: { username: 'alice' } }] },
+  ], MARKER);
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].notes[0].body, 'real');
+});
+
+test('normalizeDiscussions: extracts previous review and strips the marker', () => {
+  const { previousReview, botNoteIds, threads } = normalizeDiscussions([
+    { notes: [{ id: 9, body: `## Review\n\nfindings\n\n${MARKER}`, created_at: '2026-01-01T00:00:00Z', author: { username: 'bot' } }] },
+  ], MARKER);
+  assert.equal(previousReview, '## Review\n\nfindings');
+  assert.deepEqual(botNoteIds, [9]);
+  assert.deepEqual(threads, [], 'bot notes never appear as discussion threads');
+});
+
+test('normalizeDiscussions: keeps only the newest review, all ids oldest-first', () => {
+  const { previousReview, botNoteIds } = normalizeDiscussions([
+    { notes: [{ id: 2, body: `new${MARKER}`, created_at: '2026-01-02T00:00:00Z', author: { username: 'bot' } }] },
+    { notes: [{ id: 1, body: `old${MARKER}`, created_at: '2026-01-01T00:00:00Z', author: { username: 'bot' } }] },
+  ], MARKER);
+  assert.equal(previousReview, 'new');
+  assert.deepEqual(botNoteIds, [1, 2]);
+});
+
+test('normalizeDiscussions: threads sorted oldest-first, resolved flag carried', () => {
+  const { threads } = normalizeDiscussions([
+    { notes: [{ id: 2, body: 'second', created_at: '2026-01-02T00:00:00Z', author: { username: 'a' } }] },
+    { notes: [{ id: 1, body: 'first', created_at: '2026-01-01T00:00:00Z', author: { username: 'a' }, resolved: true }] },
+  ], MARKER);
+  assert.deepEqual(threads.map(t => t.notes[0].body), ['first', 'second']);
+  assert.equal(threads[0].resolved, true);
+  assert.equal(threads[1].resolved, false);
+});
+
+test('normalizeDiscussions: tolerates empty and malformed input', () => {
+  assert.deepEqual(normalizeDiscussions([], MARKER), { previousReview: null, botNoteIds: [], threads: [] });
+  assert.deepEqual(normalizeDiscussions(undefined, MARKER), { previousReview: null, botNoteIds: [], threads: [] });
+  const { threads } = normalizeDiscussions([{ notes: [{ id: 1, author: null }] }], MARKER);
+  assert.deepEqual(threads, [], 'notes without a string body are dropped');
 });

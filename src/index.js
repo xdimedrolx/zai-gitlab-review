@@ -105,6 +105,52 @@ function mapGitlabDiff(d) {
   return { filename: d.new_path || d.old_path, patch: d.diff, status };
 }
 
+function compareTime(a, b) {
+  const x = a || '';
+  const y = b || '';
+  if (x < y) return -1;
+  if (x > y) return 1;
+  return 0;
+}
+
+// Turn GitLab /discussions into review context. Notes carrying the marker are the
+// bot's own past reviews: they become `previousReview` (newest wins) plus the ids
+// the update/recreate branch needs, and never show up as discussion threads.
+function normalizeDiscussions(discussions, marker) {
+  const botNotes = [];
+  const threads = [];
+
+  for (const d of discussions || []) {
+    const notes = (d.notes || []).filter(n => n && !n.system && typeof n.body === 'string');
+    const human = [];
+    for (const n of notes) {
+      if (n.body.includes(marker)) botNotes.push(n);
+      else human.push(n);
+    }
+    if (human.length === 0) continue;
+
+    const pos = human[0].position || null;
+    threads.push({
+      inline: pos != null,
+      file: pos ? (pos.new_path || pos.old_path || null) : null,
+      line: pos ? (pos.new_line || pos.old_line || null) : null,
+      resolved: human.some(n => n.resolved === true),
+      createdAt: human[0].created_at || '',
+      notes: human.map(n => ({ author: n.author?.username || 'unknown', body: n.body })),
+    });
+  }
+
+  threads.sort((a, b) => compareTime(a.createdAt, b.createdAt));
+  botNotes.sort((a, b) => compareTime(a.created_at, b.created_at));
+
+  const newest = botNotes[botNotes.length - 1];
+  return {
+    previousReview: newest ? newest.body.split(marker).join('').trim() : null,
+    botNoteIds: botNotes.map(n => n.id),
+    threads,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Z.ai API (ported verbatim)
 // ---------------------------------------------------------------------------
@@ -369,6 +415,7 @@ module.exports = {
   filterFiles,
   buildPrompt,
   mapGitlabDiff,
+  normalizeDiscussions,
   readFileContent,
   getInput,
   run,
