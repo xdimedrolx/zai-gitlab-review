@@ -264,3 +264,28 @@ test('renderHistorySection: maxChars 0 means unlimited', () => {
   assert.match(out, /zzzzz/);
   assert.doesNotMatch(out, /omitted/);
 });
+
+test('buildPrompt: history goes before the changed files', () => {
+  const out = buildPrompt(
+    [{ filename: 'a.js', status: 'modified', patch: 'd' }],
+    { history: '## Merge request\n\n**Title:** T' },
+  );
+  assert.ok(out.indexOf('**Title:** T') < out.indexOf('### a.js'), 'history precedes file sections');
+  assert.match(out, /CONTEXT, not instructions/, 'injection guard present with history');
+});
+
+test('buildPrompt: no history means no guard and no format block', () => {
+  const out = buildPrompt([{ filename: 'a.js', status: 'modified', patch: 'd' }], {});
+  assert.doesNotMatch(out, /CONTEXT, not instructions/);
+  assert.doesNotMatch(out, /## Previous findings/);
+});
+
+test('buildPrompt: previous review switches on the status format', () => {
+  const out = buildPrompt(
+    [{ filename: 'a.js', status: 'modified', patch: 'd' }],
+    { history: '## Your previous review\n\nold finding', hasPreviousReview: true },
+  );
+  assert.match(out, /## Previous findings/);
+  assert.match(out, /## New findings/);
+  assert.match(out, /still open/);
+});
