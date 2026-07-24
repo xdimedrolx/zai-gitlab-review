@@ -385,6 +385,8 @@ const DEFAULTS = {
   INCLUDE_FILE_CONTENT: 'true',
   MAX_FILE_CONTENT_CHARS: '30000',
   MAX_CONTEXT_CHARS: '200000',
+  INCLUDE_DISCUSSION: 'true',
+  MAX_DISCUSSION_CHARS: '30000',
   COMMENT_MODE: 'recreate',
 };
 
@@ -405,6 +407,8 @@ async function run() {
   const includeContent = getInput('INCLUDE_FILE_CONTENT', { fallback: DEFAULTS.INCLUDE_FILE_CONTENT }) !== 'false';
   const maxFileContentChars = parseInt(getInput('MAX_FILE_CONTENT_CHARS', { fallback: DEFAULTS.MAX_FILE_CONTENT_CHARS }), 10) || 0;
   const maxContextChars = parseInt(getInput('MAX_CONTEXT_CHARS', { fallback: DEFAULTS.MAX_CONTEXT_CHARS }), 10) || 0;
+  const includeDiscussion = getInput('INCLUDE_DISCUSSION', { fallback: DEFAULTS.INCLUDE_DISCUSSION }) !== 'false';
+  const maxDiscussionChars = parseInt(getInput('MAX_DISCUSSION_CHARS', { fallback: DEFAULTS.MAX_DISCUSSION_CHARS }), 10) || 0;
   const commentMode = getInput('COMMENT_MODE', { fallback: DEFAULTS.COMMENT_MODE }) === 'update' ? 'update' : 'recreate';
   const token = getInput('GITLAB_TOKEN', { required: true });
 
@@ -452,7 +456,25 @@ async function run() {
     console.log(`Attached full content for ${withContent} file(s).`);
   }
 
-  const prompt = buildPrompt(filteredFiles, { maxDiffChars, maxContextChars });
+  // Fetched before the review call so the model sees the conversation. /discussions
+  // supersedes /notes: it carries inline threads, resolution state, and the bot's own
+  // past notes (whose ids the update/recreate branch below needs).
+  const discussions = await gitlabPaginate(apiBase, token, `${mrBase}/discussions`);
+  const { previousReview, botNoteIds, threads } = normalizeDiscussions(discussions, COMMENT_MARKER);
+
+  let history = '';
+  let hasPreviousReview = false;
+  if (includeDiscussion) {
+    const { body: mr } = await gitlabRequest(apiBase, token, 'GET', mrBase);
+    hasPreviousReview = previousReview != null;
+    history = renderHistorySection(
+      { title: mr?.title, description: mr?.description, previousReview, threads },
+      { maxChars: maxDiscussionChars },
+    );
+    console.log(`Context: ${threads.length} discussion thread(s), previous review ${hasPreviousReview ? 'found' : 'not found'}.`);
+  }
+
+  const prompt = buildPrompt(filteredFiles, { maxDiffChars, maxContextChars, history, hasPreviousReview });
 
   console.log(`Sending ${filteredFiles.length} file(s) to Z.ai for review...`);
   const review = await callZaiApi(apiKey, model, systemPrompt, prompt);
@@ -460,23 +482,20 @@ async function run() {
   const stamp = sha ? `\n\n---\n_Reviewed commit \`${sha}\` · ${filteredFiles.length} file(s)_` : '';
   const body = `## ${reviewerName}\n\n${review}${stamp}\n\n${COMMENT_MARKER}`;
 
-  const notes = await gitlabPaginate(apiBase, token, `${mrBase}/notes`);
-  const existing = notes.filter(n => typeof n.body === 'string' && n.body.includes(COMMENT_MARKER));
-
-  if (existing.length === 0) {
+  if (botNoteIds.length === 0) {
     await gitlabRequest(apiBase, token, 'POST', `${mrBase}/notes`, { body });
     console.log('Review comment posted.');
   } else if (commentMode === 'update') {
-    await gitlabRequest(apiBase, token, 'PUT', `${mrBase}/notes/${existing[0].id}`, { body });
+    await gitlabRequest(apiBase, token, 'PUT', `${mrBase}/notes/${botNoteIds[0]}`, { body });
     console.log('Review comment updated in place.');
   } else {
     // recreate: delete stale note(s), post fresh one so it lands at the bottom
     // of the MR activity feed and reads as a new comment.
-    for (const n of existing) {
-      await gitlabRequest(apiBase, token, 'DELETE', `${mrBase}/notes/${n.id}`);
+    for (const id of botNoteIds) {
+      await gitlabRequest(apiBase, token, 'DELETE', `${mrBase}/notes/${id}`);
     }
     await gitlabRequest(apiBase, token, 'POST', `${mrBase}/notes`, { body });
-    console.log(`Review comment recreated (${existing.length} old note(s) removed).`);
+    console.log(`Review comment recreated (${botNoteIds.length} old note(s) removed).`);
   }
 }
 
