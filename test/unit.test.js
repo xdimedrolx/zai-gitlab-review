@@ -241,6 +241,17 @@ test('renderHistorySection: renders MR meta, previous review and threads', () =>
   assert.match(out, /#### \(general\)/);
 });
 
+test('renderHistorySection: demotes headings inside the previous review', () => {
+  const out = renderHistorySection(
+    { previousReview: '## Previous findings\n\n- ✅ fixed\n\n### detail\n\n```sh\n# not a heading\n```' },
+    {},
+  );
+  assert.match(out, /^## Your previous review$/m, 'the wrapper heading stays at level 2');
+  assert.match(out, /^### Previous findings$/m);
+  assert.match(out, /^#### detail$/m);
+  assert.match(out, /^# not a heading$/m, 'level-1 lines are left alone');
+});
+
 test('renderHistorySection: drops oldest threads over budget and counts them', () => {
   const threads = [thread('o'.repeat(400)), thread('n'.repeat(50))];
   const out = renderHistorySection({ threads }, { maxChars: 200 });

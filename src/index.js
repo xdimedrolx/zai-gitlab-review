@@ -178,6 +178,14 @@ function renderThread(t) {
   return `${head}\n${body}`;
 }
 
+// A quoted previous review carries its own `##` headings — including the very
+// "## Previous findings"/"## New findings" sections this prompt asks for. Demote them
+// so they cannot be mistaken for the prompt's own structure. Level-1 `#` is left alone:
+// in practice it only shows up as a shell comment inside a fenced code block.
+function demoteHeadings(md) {
+  return md.replace(/^(#{2,5})(?= )/gm, '#$1');
+}
+
 // Render MR metadata, the bot's previous review and the discussion into one prompt
 // block. Over budget, the oldest threads go first; the previous review is never
 // dropped wholesale because the status section of the new review is written against it.
@@ -192,9 +200,10 @@ function renderHistorySection({ title, description, previousReview, threads } = 
   }
 
   if (previousReview) {
-    const text = maxChars > 0 && previousReview.length > maxChars
-      ? `${previousReview.slice(0, maxChars)}\n\n_(previous review truncated)_`
-      : previousReview;
+    const demoted = demoteHeadings(previousReview);
+    const text = maxChars > 0 && demoted.length > maxChars
+      ? `${demoted.slice(0, maxChars)}\n\n_(previous review truncated)_`
+      : demoted;
     sections.push(`## Your previous review\n\n${text}`);
   }
 
