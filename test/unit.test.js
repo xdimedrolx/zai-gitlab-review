@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   matchesPattern, filterFiles, buildPrompt, mapGitlabDiff, readFileContent,
-  normalizeDiscussions,
+  normalizeDiscussions, renderHistorySection,
 } = require('../src/index.js');
 
 test('matchesPattern: exact and basename', () => {
@@ -210,4 +210,57 @@ test('normalizeDiscussions: tolerates empty and malformed input', () => {
   assert.deepEqual(normalizeDiscussions(undefined, MARKER), { previousReview: null, botNoteIds: [], threads: [] });
   const { threads } = normalizeDiscussions([{ notes: [{ id: 1, author: null }] }], MARKER);
   assert.deepEqual(threads, [], 'notes without a string body are dropped');
+});
+
+function thread(body, over = {}) {
+  return { inline: false, file: null, line: null, resolved: false, createdAt: '', notes: [{ author: 'a', body }], ...over };
+}
+
+test('renderHistorySection: empty input renders nothing', () => {
+  assert.equal(renderHistorySection({}, {}), '');
+  assert.equal(renderHistorySection({ threads: [] }, {}), '');
+});
+
+test('renderHistorySection: renders MR meta, previous review and threads', () => {
+  const out = renderHistorySection({
+    title: 'Fix the thing',
+    description: 'Closes #12',
+    previousReview: 'you should rename x',
+    threads: [
+      thread('renamed it', { inline: true, file: 'src/index.js', line: 42, resolved: true }),
+      thread('what about y?'),
+    ],
+  }, {});
+
+  assert.match(out, /## Merge request/);
+  assert.match(out, /\*\*Title:\*\* Fix the thing/);
+  assert.match(out, /Closes #12/);
+  assert.match(out, /## Your previous review\n\nyou should rename x/);
+  assert.match(out, /#### src\/index\.js:42 \[resolved\]/);
+  assert.match(out, /\*\*@a:\*\* renamed it/);
+  assert.match(out, /#### \(general\)/);
+});
+
+test('renderHistorySection: drops oldest threads over budget and counts them', () => {
+  const threads = [thread('o'.repeat(400)), thread('n'.repeat(50))];
+  const out = renderHistorySection({ threads }, { maxChars: 200 });
+  assert.match(out, /nnnnn/, 'newest thread kept');
+  assert.doesNotMatch(out, /ooooo/, 'oldest thread dropped');
+  assert.match(out, /> 1 older thread\(s\) omitted/);
+});
+
+test('renderHistorySection: previous review survives the budget, tail cut', () => {
+  const out = renderHistorySection(
+    { previousReview: 'p'.repeat(500), threads: [thread('x')] },
+    { maxChars: 100 },
+  );
+  assert.match(out, /## Your previous review/);
+  assert.match(out, /previous review truncated/);
+  assert.match(out, /> 1 older thread\(s\) omitted/);
+});
+
+test('renderHistorySection: maxChars 0 means unlimited', () => {
+  const out = renderHistorySection({ threads: [thread('z'.repeat(5000))] }, { maxChars: 0 });
+  assert.match(out, /zzzzz/);
+  assert.doesNotMatch(out, /omitted/);
 });

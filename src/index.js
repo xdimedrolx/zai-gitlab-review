@@ -151,6 +151,56 @@ function normalizeDiscussions(discussions, marker) {
   };
 }
 
+function renderThread(t) {
+  const location = t.inline ? `${t.file || '(unknown file)'}${t.line ? `:${t.line}` : ''}` : '(general)';
+  const head = `#### ${location}${t.resolved ? ' [resolved]' : ''}`;
+  const body = t.notes.map(n => `**@${n.author}:** ${n.body}`).join('\n\n');
+  return `${head}\n${body}`;
+}
+
+// Render MR metadata, the bot's previous review and the discussion into one prompt
+// block. Over budget, the oldest threads go first; the previous review is never
+// dropped wholesale because the status section of the new review is written against it.
+function renderHistorySection({ title, description, previousReview, threads } = {}, { maxChars = 0 } = {}) {
+  const sections = [];
+
+  if (title || description) {
+    let mr = '## Merge request';
+    if (title) mr += `\n\n**Title:** ${title}`;
+    if (description) mr += `\n\n**Description:**\n${description}`;
+    sections.push(mr);
+  }
+
+  if (previousReview) {
+    const text = maxChars > 0 && previousReview.length > maxChars
+      ? `${previousReview.slice(0, maxChars)}\n\n_(previous review truncated)_`
+      : previousReview;
+    sections.push(`## Your previous review\n\n${text}`);
+  }
+
+  const list = threads || [];
+  if (list.length > 0) {
+    const budget = maxChars > 0 ? maxChars - sections.join('\n\n').length : 0;
+    const kept = [];
+    let used = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = renderThread(list[i]);
+      if (maxChars > 0 && used + entry.length > budget) break;
+      used += entry.length;
+      kept.unshift(entry);
+    }
+
+    let block = kept.length > 0 ? `## Discussion\n\n${kept.join('\n\n')}` : '## Discussion';
+    const omitted = list.length - kept.length;
+    if (omitted > 0) {
+      block += `\n\n> ${omitted} older thread(s) omitted (over \`MAX_DISCUSSION_CHARS\`).`;
+    }
+    sections.push(block);
+  }
+
+  return sections.join('\n\n');
+}
+
 // ---------------------------------------------------------------------------
 // Z.ai API (ported verbatim)
 // ---------------------------------------------------------------------------
@@ -416,6 +466,7 @@ module.exports = {
   buildPrompt,
   mapGitlabDiff,
   normalizeDiscussions,
+  renderHistorySection,
   readFileContent,
   getInput,
   run,
