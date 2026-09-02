@@ -537,8 +537,13 @@ async function run() {
 
   console.log(`Sending ${filteredFiles.length} file(s) (${prompt.length} chars) to Z.ai for review...`);
   const review = await callZaiApi(apiKey, model, systemPrompt, prompt, zaiTimeoutMs);
+  // Built from parts so a missing CI_COMMIT_SHA drops only the commit, not the
+  // whole footer — the model that produced the review is always worth recording.
   const sha = (process.env.CI_COMMIT_SHA || '').slice(0, 8);
-  const stamp = sha ? `\n\n---\n_Reviewed commit \`${sha}\` · ${filteredFiles.length} file(s)_` : '';
+  const stampParts = [`Reviewed by \`${model}\``];
+  if (sha) stampParts.push(`commit \`${sha}\``);
+  stampParts.push(`${filteredFiles.length} file(s)`);
+  const stamp = `\n\n---\n_${stampParts.join(' · ')}_`;
   const body = `## ${reviewerName}\n\n${review}${stamp}\n\n${COMMENT_MARKER}`;
 
   if (botNoteIds.length === 0) {
