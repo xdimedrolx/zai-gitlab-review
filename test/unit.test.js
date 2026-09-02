@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   matchesPattern, filterFiles, buildPrompt, mapGitlabDiff, readFileContent,
-  normalizeDiscussions, renderHistorySection,
+  normalizeDiscussions, renderHistorySection, drainSseBuffer,
 } = require('../src/index.js');
 
 test('matchesPattern: exact and basename', () => {
@@ -299,4 +299,54 @@ test('buildPrompt: previous review switches on the status format', () => {
   assert.match(out, /## Previous findings/);
   assert.match(out, /## New findings/);
   assert.match(out, /still open/);
+});
+
+test('drainSseBuffer: concatenates deltas in order', () => {
+  const buf = [
+    'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+    'data: {"choices":[{"delta":{"content":" world"}}]}',
+    '',
+  ].join('\n');
+  const { content, rest } = drainSseBuffer(buf);
+  assert.equal(content, 'Hello world');
+  assert.equal(rest, '');
+});
+
+test('drainSseBuffer: holds back a partial line until the rest arrives', () => {
+  const first = drainSseBuffer('data: {"choices":[{"delta":{"content":"ab"}}]}\ndata: {"choi');
+  assert.equal(first.content, 'ab');
+  assert.equal(first.rest, 'data: {"choi');
+
+  const second = drainSseBuffer(first.rest + 'ces":[{"delta":{"content":"cd"}}]}\n');
+  assert.equal(second.content, 'cd');
+  assert.equal(second.rest, '');
+});
+
+test('drainSseBuffer: skips [DONE], blank lines, comments and malformed JSON', () => {
+  const buf = [
+    ': keep-alive',
+    '',
+    'data: not json',
+    'data: {"choices":[{"delta":{"content":"x"}}]}',
+    'data: [DONE]',
+    '',
+  ].join('\n');
+  const { content } = drainSseBuffer(buf);
+  assert.equal(content, 'x');
+});
+
+test('drainSseBuffer: ignores reasoning_content and empty deltas', () => {
+  const buf = [
+    'data: {"choices":[{"delta":{"reasoning_content":"thinking out loud"}}]}',
+    'data: {"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"total_tokens":9}}',
+    'data: {"choices":[{"delta":{"content":"real"}}]}',
+    '',
+  ].join('\n');
+  const { content } = drainSseBuffer(buf);
+  assert.equal(content, 'real', 'only delta.content counts toward the review text');
+});
+
+test('drainSseBuffer: tolerates CRLF line endings', () => {
+  const { content } = drainSseBuffer('data: {"choices":[{"delta":{"content":"crlf"}}]}\r\n');
+  assert.equal(content, 'crlf');
 });

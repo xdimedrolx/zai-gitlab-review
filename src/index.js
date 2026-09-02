@@ -6,7 +6,9 @@ const path = require('path');
 const ZAI_API_URL = 'https://api.z.ai/api/coding/paas/v4/chat/completions';
 const COMMENT_MARKER = '<!-- zai-code-review -->';
 const MAX_RESPONSE_SIZE = 1024 * 1024;
+// GitLab calls are fast; the Z.ai call is not, and its timeout is configurable.
 const REQUEST_TIMEOUT_MS = 300_000;
+const ZAI_TIMEOUT_MS = 300_000;
 
 // ---------------------------------------------------------------------------
 // Pure helpers (ported verbatim from the original GitHub Action)
@@ -231,13 +233,42 @@ function renderHistorySection({ title, description, previousReview, threads } = 
 }
 
 // ---------------------------------------------------------------------------
-// Z.ai API (ported verbatim)
+// Z.ai API. The request streams: a large MR can take many minutes to generate, and
+// a non-streaming response sends no bytes until it is finished, which turns the
+// socket's idle timeout into a hard cap on total generation time.
 // ---------------------------------------------------------------------------
 
-function callZaiApi(apiKey, model, systemPrompt, prompt) {
+// Consume whole SSE lines from `buffer`, returning the concatenated delta text and
+// the unconsumed tail — a line split across two TCP chunks is held back until the
+// rest of it arrives. Anything unparseable is skipped: a malformed keep-alive must
+// not abort a review that is otherwise streaming fine.
+function drainSseBuffer(buffer) {
+  let content = '';
+  let idx;
+  while ((idx = buffer.indexOf('\n')) >= 0) {
+    const line = buffer.slice(0, idx).trim();
+    buffer = buffer.slice(idx + 1);
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (payload === '' || payload === '[DONE]') continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    const delta = parsed.choices?.[0]?.delta;
+    // reasoning_content also arrives here on thinking models; only the answer counts.
+    if (typeof delta?.content === 'string') content += delta.content;
+  }
+  return { content, rest: buffer };
+}
+
+function callZaiApi(apiKey, model, systemPrompt, prompt, timeoutMs = ZAI_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({
       model,
+      stream: true,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },
@@ -251,43 +282,60 @@ function callZaiApi(apiKey, model, systemPrompt, prompt) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
         'Authorization': `Bearer ${apiKey}`,
         'Content-Length': Buffer.byteLength(body),
       },
     };
 
+    const started = Date.now();
+    const elapsed = () => ((Date.now() - started) / 1000).toFixed(1);
+
     const req = https.request(options, res => {
-      let data = '';
+      res.setEncoding('utf8');
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        let error = '';
+        res.on('data', chunk => { if (error.length < 2048) error += chunk; });
+        res.on('end', () => reject(new Error(`Z.ai API error ${res.statusCode}: ${error.slice(0, 200)}`)));
+        return;
+      }
+
+      let buffer = '';
+      let content = '';
+      let firstToken = false;
+
       res.on('data', chunk => {
-        data += chunk;
-        if (data.length > MAX_RESPONSE_SIZE) {
+        buffer += chunk;
+        const drained = drainSseBuffer(buffer);
+        buffer = drained.rest;
+        if (!drained.content) return;
+
+        if (!firstToken) {
+          firstToken = true;
+          console.log(`First token after ${elapsed()}s.`);
+        }
+        content += drained.content;
+        if (content.length > MAX_RESPONSE_SIZE) {
           req.destroy(new Error('Z.ai API response exceeded size limit.'));
         }
       });
+
       res.on('end', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          let parsed;
-          try {
-            parsed = JSON.parse(data);
-          } catch {
-            reject(new Error('Z.ai API returned invalid JSON.'));
-            return;
-          }
-          const content = parsed.choices?.[0]?.message?.content;
-          if (!content) {
-            reject(new Error('Z.ai API returned an empty response.'));
-          } else {
-            resolve(content);
-          }
-        } else {
-          reject(new Error(`Z.ai API error ${res.statusCode}: ${data.slice(0, 200)}`));
+        if (!content) {
+          reject(new Error('Z.ai API returned an empty response.'));
+          return;
         }
+        console.log(`Streamed ${content.length} chars in ${elapsed()}s.`);
+        resolve(content);
       });
     });
 
     req.on('error', reject);
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
-      req.destroy(new Error('Z.ai API request timed out.'));
+    // Idle timeout: with streaming this fires only when the connection actually
+    // stalls, not merely because generation is slow.
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Z.ai API stalled — no data for ${Math.round(timeoutMs / 1000)}s.`));
     });
     req.write(body);
     req.end();
@@ -396,6 +444,7 @@ const DEFAULTS = {
   MAX_CONTEXT_CHARS: '200000',
   INCLUDE_DISCUSSION: 'true',
   MAX_DISCUSSION_CHARS: '30000',
+  ZAI_TIMEOUT_MS: String(ZAI_TIMEOUT_MS),
   COMMENT_MODE: 'recreate',
 };
 
@@ -419,6 +468,7 @@ async function run() {
   const includeDiscussion = getInput('INCLUDE_DISCUSSION', { fallback: DEFAULTS.INCLUDE_DISCUSSION }) !== 'false';
   const maxDiscussionChars = parseInt(getInput('MAX_DISCUSSION_CHARS', { fallback: DEFAULTS.MAX_DISCUSSION_CHARS }), 10) || 0;
   const commentMode = getInput('COMMENT_MODE', { fallback: DEFAULTS.COMMENT_MODE }) === 'update' ? 'update' : 'recreate';
+  const zaiTimeoutMs = parseInt(getInput('ZAI_TIMEOUT_MS', { fallback: DEFAULTS.ZAI_TIMEOUT_MS }), 10) || ZAI_TIMEOUT_MS;
   const token = getInput('GITLAB_TOKEN', { required: true });
 
   const apiBase = getInput('CI_API_V4_URL', { required: true });
@@ -485,8 +535,8 @@ async function run() {
 
   const prompt = buildPrompt(filteredFiles, { maxDiffChars, maxContextChars, history, hasPreviousReview });
 
-  console.log(`Sending ${filteredFiles.length} file(s) to Z.ai for review...`);
-  const review = await callZaiApi(apiKey, model, systemPrompt, prompt);
+  console.log(`Sending ${filteredFiles.length} file(s) (${prompt.length} chars) to Z.ai for review...`);
+  const review = await callZaiApi(apiKey, model, systemPrompt, prompt, zaiTimeoutMs);
   const sha = (process.env.CI_COMMIT_SHA || '').slice(0, 8);
   const stamp = sha ? `\n\n---\n_Reviewed commit \`${sha}\` · ${filteredFiles.length} file(s)_` : '';
   const body = `## ${reviewerName}\n\n${review}${stamp}\n\n${COMMENT_MARKER}`;
@@ -512,6 +562,7 @@ module.exports = {
   matchesPattern,
   filterFiles,
   buildPrompt,
+  drainSseBuffer,
   mapGitlabDiff,
   normalizeDiscussions,
   renderHistorySection,

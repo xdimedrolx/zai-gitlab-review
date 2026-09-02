@@ -78,6 +78,7 @@ Set as CI/CD variables. Defaults match the original action.
 | `MAX_CONTEXT_CHARS` | no | `200000` (total full-file content; `0` = unlimited) |
 | `INCLUDE_DISCUSSION` | no | `true` |
 | `MAX_DISCUSSION_CHARS` | no | `30000` (MR metadata + comments + previous review; `0` = unlimited) |
+| `ZAI_TIMEOUT_MS` | no | `300000` (idle timeout — fires only if the stream stalls, not because generation is slow) |
 | `COMMENT_MODE` | no | `recreate` (delete old note + post new so it appears at the bottom of the feed; `update` edits in place silently) |
 
 ### Context
@@ -100,12 +101,30 @@ from inside the MR.
 `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID` are provided automatically by
 GitLab CI.
 
+### Timeouts on large MRs
+
+The Z.ai response is **streamed** (`stream: true`), so `ZAI_TIMEOUT_MS` is an *idle* timeout:
+it fires when the connection stalls, not merely because a big review takes a long time to
+generate. The job log reports time-to-first-token and the streamed size, so a slow run is
+distinguishable from a hung one.
+
+If a review still times out, the prompt is almost certainly too large — note that
+`MAX_DIFF_CHARS` defaults to `0`, i.e. **unlimited**. On a 30-file MR, capping the input does
+more for both latency and review quality than raising the timeout:
+
+```yaml
+variables:
+  MAX_DIFF_CHARS: "60000"
+  MAX_CONTEXT_CHARS: "60000"
+```
+
 ## How it differs from the GitHub original
 
 - Replaces `@actions/*` + octokit with direct GitLab REST calls (`/merge_requests/:iid/diffs`,
   `/merge_requests/:iid/discussions`, and `/notes` for posting).
 - Distributed as a Docker image + CI template instead of a GitHub Action.
 - Single summary note only (no inline diff-position comments — same as the original).
+- Streams the model response instead of waiting for the whole completion.
 
 ## Local development
 
