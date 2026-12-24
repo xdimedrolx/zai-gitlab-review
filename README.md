@@ -103,8 +103,8 @@ from inside the MR.
 
 If the repo contains a `REVIEW.md` (or `.zai-review.md`) at its root, its contents are
 appended to the system prompt automatically so you can version project-specific review
-checklists alongside the code. Override the lookup paths with `REVIEW_RULES_FILE` (or set it
-to `false` to disable).
+checklists alongside the code — see [examples/REVIEW.md](examples/REVIEW.md). Override the
+lookup paths with `REVIEW_RULES_FILE` (or set it to `false` to disable).
 
 `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID` are provided automatically by
 GitLab CI.
