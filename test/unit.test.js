@@ -1,7 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   matchesPattern, filterFiles, buildPrompt, mapGitlabDiff, readFileContent,
+  loadReviewRules, buildSystemPrompt,
   normalizeDiscussions, renderHistorySection, drainSseBuffer,
 } = require('../src/index.js');
 
@@ -349,4 +353,47 @@ test('drainSseBuffer: ignores reasoning_content and empty deltas', () => {
 test('drainSseBuffer: tolerates CRLF line endings', () => {
   const { content } = drainSseBuffer('data: {"choices":[{"delta":{"content":"crlf"}}]}\r\n');
   assert.equal(content, 'crlf');
+});
+
+test('loadReviewRules: returns first existing non-empty candidate from CI_PROJECT_DIR', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zai-rules-'));
+  const prev = process.env.CI_PROJECT_DIR;
+  try {
+    fs.writeFileSync(path.join(dir, '.zai-review.md'), '  Check SQL migrations.\n');
+    process.env.CI_PROJECT_DIR = dir;
+
+    const hit = loadReviewRules(['REVIEW.md', '.zai-review.md'], 20000);
+    assert.deepEqual(hit, { filename: '.zai-review.md', text: 'Check SQL migrations.' });
+
+    fs.writeFileSync(path.join(dir, 'REVIEW.md'), 'Primary rules');
+    const first = loadReviewRules(['REVIEW.md', '.zai-review.md'], 20000);
+    assert.deepEqual(first, { filename: 'REVIEW.md', text: 'Primary rules' });
+  } finally {
+    if (prev === undefined) delete process.env.CI_PROJECT_DIR;
+    else process.env.CI_PROJECT_DIR = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadReviewRules: returns null when no candidate exists or list is empty', () => {
+  assert.equal(loadReviewRules([], 20000), null);
+  assert.equal(loadReviewRules(['NO_SUCH_RULES_FILE.md'], 20000), null);
+});
+
+test('loadReviewRules: reports note when candidate exceeds maxChars or traverses outside repo', () => {
+  const over = loadReviewRules(['package.json'], 5);
+  assert.equal(over.filename, 'package.json');
+  assert.match(over.note, /too large/);
+
+  const traversal = loadReviewRules(['../../../etc/passwd'], 20000);
+  assert.equal(traversal.note, 'outside repo');
+});
+
+test('buildSystemPrompt: appends project rules only when present', () => {
+  assert.equal(buildSystemPrompt('Base', ''), 'Base');
+  assert.equal(buildSystemPrompt('Base', null), 'Base');
+  assert.equal(
+    buildSystemPrompt('Base', '- No KEYS * in Redis'),
+    'Base\n\n## Project review rules\n\n- No KEYS * in Redis',
+  );
 });

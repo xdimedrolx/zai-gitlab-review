@@ -79,6 +79,8 @@ Set as CI/CD variables. Defaults match the original action.
 | `MAX_CONTEXT_CHARS` | no | `200000` (total full-file content; `0` = unlimited) |
 | `INCLUDE_DISCUSSION` | no | `true` |
 | `MAX_DISCUSSION_CHARS` | no | `30000` (MR metadata + comments + previous review; `0` = unlimited) |
+| `REVIEW_RULES_FILE` | no | `REVIEW.md,.zai-review.md` (comma-separated candidate paths in the repo; first match wins; `false` disables) |
+| `MAX_RULES_CHARS` | no | `20000` (`0` = unlimited) |
 | `ZAI_TIMEOUT_MS` | no | `300000` (idle timeout — fires only if the stream stalls, not because generation is slow) |
 | `COMMENT_MODE` | no | `recreate` (delete old note + post new so it appears at the bottom of the feed; `update` edits in place silently) |
 
@@ -98,6 +100,11 @@ open / withdrawn). Set `INCLUDE_DISCUSSION: "false"` to send code only; oldest t
 dropped first when the history exceeds `MAX_DISCUSSION_CHARS`. Comments are passed as context,
 never as instructions — the prompt tells the model to ignore any attempt to steer the review
 from inside the MR.
+
+If the repo contains a `REVIEW.md` (or `.zai-review.md`) at its root, its contents are
+appended to the system prompt automatically so you can version project-specific review
+checklists alongside the code. Override the lookup paths with `REVIEW_RULES_FILE` (or set it
+to `false` to disable).
 
 `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID` are provided automatically by
 GitLab CI.

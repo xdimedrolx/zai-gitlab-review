@@ -54,6 +54,27 @@ function readFileContent(filename, maxChars) {
   }
 }
 
+// Look for the first existing project-specific review rules file (e.g. REVIEW.md)
+// in the checked-out repo. Returns { filename, text } on hit, { filename, note }
+// if a candidate exists but could not be used (e.g. too large), or null if none found.
+function loadReviewRules(candidates, maxChars) {
+  for (const candidate of candidates || []) {
+    const r = readFileContent(candidate, maxChars);
+    if (typeof r.text === 'string') {
+      const trimmed = r.text.trim();
+      if (trimmed) return { filename: candidate, text: trimmed };
+    } else if (r.note && r.note !== 'unavailable') {
+      return { filename: candidate, note: r.note };
+    }
+  }
+  return null;
+}
+
+function buildSystemPrompt(basePrompt, rulesText) {
+  if (!rulesText) return basePrompt;
+  return `${basePrompt}\n\n## Project review rules\n\n${rulesText}`;
+}
+
 const REVIEW_INSTRUCTION = 'Please review the following merge request. For each changed file you are given the diff (what changed) and, where available, the full current file content for context. Review the CHANGES shown in the diffs — use the full files only as context to judge them. Do not nitpick pre-existing code unrelated to the diff. Focus on bugs, logic errors, security issues, and meaningful improvements. Skip trivial style comments.';
 
 // The MR description and comments are author-controlled text. Without this, a comment
@@ -444,6 +465,8 @@ const DEFAULTS = {
   MAX_CONTEXT_CHARS: '200000',
   INCLUDE_DISCUSSION: 'true',
   MAX_DISCUSSION_CHARS: '30000',
+  REVIEW_RULES_FILE: 'REVIEW.md,.zai-review.md',
+  MAX_RULES_CHARS: '20000',
   ZAI_TIMEOUT_MS: String(ZAI_TIMEOUT_MS),
   COMMENT_MODE: 'recreate',
 };
@@ -467,6 +490,11 @@ async function run() {
   const maxContextChars = parseInt(getInput('MAX_CONTEXT_CHARS', { fallback: DEFAULTS.MAX_CONTEXT_CHARS }), 10) || 0;
   const includeDiscussion = getInput('INCLUDE_DISCUSSION', { fallback: DEFAULTS.INCLUDE_DISCUSSION }) !== 'false';
   const maxDiscussionChars = parseInt(getInput('MAX_DISCUSSION_CHARS', { fallback: DEFAULTS.MAX_DISCUSSION_CHARS }), 10) || 0;
+  const rulesInput = getInput('REVIEW_RULES_FILE', { fallback: DEFAULTS.REVIEW_RULES_FILE });
+  const rulesFiles = rulesInput === 'false'
+    ? []
+    : rulesInput.split(',').map(p => p.trim()).filter(p => p.length > 0);
+  const maxRulesChars = parseInt(getInput('MAX_RULES_CHARS', { fallback: DEFAULTS.MAX_RULES_CHARS }), 10) || 0;
   const commentMode = getInput('COMMENT_MODE', { fallback: DEFAULTS.COMMENT_MODE }) === 'update' ? 'update' : 'recreate';
   const zaiTimeoutMs = parseInt(getInput('ZAI_TIMEOUT_MS', { fallback: DEFAULTS.ZAI_TIMEOUT_MS }), 10) || ZAI_TIMEOUT_MS;
   const token = getInput('GITLAB_TOKEN', { required: true });
@@ -533,10 +561,19 @@ async function run() {
     console.log(`Context: ${threads.length} discussion thread(s), previous review ${hasPreviousReview ? 'found' : 'not found'}.`);
   }
 
+  const rules = loadReviewRules(rulesFiles, maxRulesChars);
+  let effectiveSystemPrompt = systemPrompt;
+  if (rules?.text) {
+    effectiveSystemPrompt = buildSystemPrompt(systemPrompt, rules.text);
+    console.log(`Loaded review rules from ${rules.filename} (${rules.text.length} chars).`);
+  } else if (rules?.note) {
+    console.log(`Skipped review rules ${rules.filename}: ${rules.note}.`);
+  }
+
   const prompt = buildPrompt(filteredFiles, { maxDiffChars, maxContextChars, history, hasPreviousReview });
 
   console.log(`Sending ${filteredFiles.length} file(s) (${prompt.length} chars) to Z.ai for review...`);
-  const review = await callZaiApi(apiKey, model, systemPrompt, prompt, zaiTimeoutMs);
+  const review = await callZaiApi(apiKey, model, effectiveSystemPrompt, prompt, zaiTimeoutMs);
   // Built from parts so a missing CI_COMMIT_SHA drops only the commit, not the
   // whole footer — the model that produced the review is always worth recording.
   const sha = (process.env.CI_COMMIT_SHA || '').slice(0, 8);
@@ -572,6 +609,8 @@ module.exports = {
   normalizeDiscussions,
   renderHistorySection,
   readFileContent,
+  loadReviewRules,
+  buildSystemPrompt,
   getInput,
   run,
 };
