@@ -33,15 +33,17 @@ To cut a versioned image, push a tag: `git tag v0.1.0 && git push --tags`.
 
 ### 2. Add CI/CD variables (in the consuming project)
 
-Settings → CI/CD → Variables, both **masked**:
+Settings → CI/CD → Variables, both **masked** and **not protected** (protected variables are
+not exposed to unprotected MR feature branches):
 
 | Variable | Value |
 |---|---|
 | `ZAI_API_KEY` | Your Z.ai API key |
-| `GITLAB_TOKEN` | Project/Group Access Token or PAT, scope `api`, role ≥ Developer |
+| `GITLAB_TOKEN` | Project/Group Access Token or PAT, scope **`api`** (not `read_api`), role ≥ **Developer** |
 
 > ⚠️ **`CI_JOB_TOKEN` will not work** — it cannot create MR notes via the API. You must
-> supply a real access token.
+> supply a real access token with the full **`api`** scope (`read_api` fails with
+> `403 insufficient_scope` when posting the review note).
 
 ### 3. Enable merge request pipelines
 

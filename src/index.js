@@ -956,7 +956,7 @@ async function run() {
     toolsEnabled: maxToolTurns > 0,
   });
 
-  console.log(`Sending ${filteredFiles.length} file(s) (${prompt.length} chars) to Z.ai for review (max tool turns: ${maxToolTurns})...`);
+  console.log(`Sending ${filteredFiles.length} file(s) (${prompt.length} chars) to Z.ai (model: ${model}, max tool turns: ${maxToolTurns})...`);
   const review = await runReviewLoop({
     apiKey,
     model,

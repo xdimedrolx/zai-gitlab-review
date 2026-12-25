@@ -7,10 +7,11 @@
 #   include:
 #     - remote: 'https://raw.githubusercontent.com/xdimedrolx/zai-gitlab-review/main/templates/zai-code-review.yml'
 #
-# Then set masked CI/CD variables: ZAI_API_KEY and GITLAB_TOKEN.
+# Then set CI/CD variables: ZAI_API_KEY and GITLAB_TOKEN (masked, NOT protected).
 # Requirements:
 #   - Merge request pipelines enabled.
-#   - GITLAB_TOKEN = Project/Group Access Token or PAT with `api` scope, role >= Developer.
+#   - GITLAB_TOKEN = Project/Group Access Token or PAT with full `api` scope (`read_api`
+#     is not enough — posting notes will fail with 403 insufficient_scope), role >= Developer.
 #     CI_JOB_TOKEN does NOT work — it cannot post MR notes via the API.
 #   - The GHCR image below must be public (or add a docker login step for GHCR).
 
