@@ -347,8 +347,9 @@ test('drainSseBuffer: ignores reasoning_content and empty deltas', () => {
     'data: {"choices":[{"delta":{"content":"real"}}]}',
     '',
   ].join('\n');
-  const { content } = drainSseBuffer(buf);
+  const { content, hasReasoning } = drainSseBuffer(buf);
   assert.equal(content, 'real', 'only delta.content counts toward the review text');
+  assert.equal(hasReasoning, true, 'flags reasoning_content so logs can show thinking state');
 });
 
 test('drainSseBuffer: tolerates CRLF line endings', () => {
